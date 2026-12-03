@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { v4 as uuid } from 'uuid';
 import { useStore } from '../store/useStore';
-import type { AnalyticsWidget } from '../types';
+import type { AnalyticsWidget, SliceLabelOption, LabelPosition } from '../types';
 
-const CATEGORIES = ['group', 'subgroup', 'custody', 'type'];
-const METRICS = ['totalValue', 'quantity', 'currentPrice', 'pctTotal', 'pctGroup'];
+const CATEGORIES = ['group', 'subgroup', 'custody', 'type', 'name', 'ticker'];
+const METRICS = ['totalValue', 'quantity', 'currentPrice', 'pctTotal', 'pctGroup', 'dailyReturn', 'dailyReturnPct'];
 
 function metricLabel(m: string) {
   switch (m) {
@@ -13,30 +13,43 @@ function metricLabel(m: string) {
     case 'currentPrice': return 'Price';
     case 'pctTotal': return '% of Total';
     case 'pctGroup': return '% of Group';
+    case 'dailyReturn': return 'Daily Return';
+    case 'dailyReturnPct': return 'Daily Return %';
     default: return m;
   }
 }
 
 function categoryLabel(c: string) {
-  return c.charAt(0).toUpperCase() + c.slice(1);
+  switch (c) {
+    case 'name': return 'Name';
+    case 'ticker': return 'Ticker';
+    default: return c.charAt(0).toUpperCase() + c.slice(1);
+  }
 }
 
 export default function AddWidgetForm({ onClose }: { onClose: () => void }) {
-  const { groups, subgroups, custodies, addWidget } = useStore();
+  const { groups, subgroups, custodies, investments, addWidget } = useStore();
   const [kind, setKind] = useState<'chart' | 'table'>('chart');
   const [chartType, setChartType] = useState<'pie' | 'bar'>('pie');
   const [category, setCategory] = useState('group');
   const [metric, setMetric] = useState('totalValue');
-  const [rowCategory, setRowCategory] = useState('group');
-  const [columnCategory, setColumnCategory] = useState('custody');
+  const [rowCategories, setRowCategories] = useState<string[]>(['group']);
+  const [columnCategories, setColumnCategories] = useState<string[]>(['custody']);
   const [filters, setFilters] = useState<Record<string, string[]>>({});
+  const [sliceLabels, setSliceLabels] = useState<SliceLabelOption[]>(['percent']);
+  const [showLegend, setShowLegend] = useState(true);
+  const [labelPosition, setLabelPosition] = useState<LabelPosition>('inside');
 
-  const filterOptions: Record<string, string[]> = {
+  const filterOptions: Record<string, string[]> = useMemo(() => ({
     group: groups,
     subgroup: subgroups,
     custody: custodies,
     type: ['stock', 'other'],
-  };
+    name: [...new Set(investments.map((i) => i.name))],
+    ticker: [...new Set(investments.filter((i) => i.ticker).map((i) => i.ticker!))],
+  }), [groups, subgroups, custodies, investments]);
+
+  const FILTER_CATEGORIES = ['group', 'subgroup', 'custody', 'type'];
 
   const toggleFilter = (cat: string, val: string) => {
     setFilters((prev) => {
@@ -55,9 +68,9 @@ export default function AddWidgetForm({ onClose }: { onClose: () => void }) {
     e.preventDefault();
     let widget: AnalyticsWidget;
     if (kind === 'chart') {
-      widget = { id: uuid(), kind: 'chart', chartType, category, metric, filters };
+      widget = { id: uuid(), kind: 'chart', chartType, category, metric, filters, sliceLabels, showLegend, labelPosition };
     } else {
-      widget = { id: uuid(), kind: 'table', rowCategory, columnCategory, metric, filters };
+      widget = { id: uuid(), kind: 'table', rowCategories, columnCategories, metric, filters };
     }
     addWidget(widget);
     onClose();
@@ -88,24 +101,101 @@ export default function AddWidgetForm({ onClose }: { onClose: () => void }) {
                 <option key={c} value={c}>{categoryLabel(c)}</option>
               ))}
             </select>
+
+            {chartType === 'pie' && (
+              <>
+                <label>Slice Caption</label>
+                <div className="filter-chips">
+                  {([['name', 'Name'], ['value', 'Value'], ['percent', 'Percentage']] as const).map(([key, lbl]) => (
+                    <label key={key} className="chip">
+                      <input
+                        type="checkbox"
+                        checked={sliceLabels.includes(key)}
+                        onChange={() => {
+                          setSliceLabels((prev) =>
+                            prev.includes(key) ? prev.filter((l) => l !== key) : [...prev, key]
+                          );
+                        }}
+                      />
+                      {lbl}
+                    </label>
+                  ))}
+                </div>
+
+                <label>Label Position</label>
+                <select value={labelPosition} onChange={(e) => setLabelPosition(e.target.value as LabelPosition)}>
+                  <option value="inside">Inside</option>
+                  <option value="outside">Outside</option>
+                </select>
+              </>
+            )}
+
+            <label className="chip" style={{ marginTop: 12 }}>
+              <input
+                type="checkbox"
+                checked={showLegend}
+                onChange={(e) => setShowLegend(e.target.checked)}
+              />
+              Show Legend
+            </label>
           </>
         )}
 
         {kind === 'table' && (
           <>
-            <label>Row Category</label>
-            <select value={rowCategory} onChange={(e) => setRowCategory(e.target.value)}>
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>{categoryLabel(c)}</option>
-              ))}
-            </select>
+            <label>Row Categories</label>
+            {rowCategories.length > 0 && (
+              <div className="category-order-list">
+                {rowCategories.map((c, idx) => (
+                  <div key={c} className="category-order-item">
+                    <span>{idx + 1}. {categoryLabel(c)}</span>
+                    <div className="category-order-actions">
+                      <button type="button" className="btn-icon" disabled={idx === 0}
+                        onClick={() => { const n = [...rowCategories]; [n[idx - 1], n[idx]] = [n[idx], n[idx - 1]]; setRowCategories(n); }}>&#9650;</button>
+                      <button type="button" className="btn-icon" disabled={idx === rowCategories.length - 1}
+                        onClick={() => { const n = [...rowCategories]; [n[idx], n[idx + 1]] = [n[idx + 1], n[idx]]; setRowCategories(n); }}>&#9660;</button>
+                      <button type="button" className="btn-icon" onClick={() => setRowCategories(rowCategories.filter((x) => x !== c))}>&#10005;</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {CATEGORIES.filter((c) => !rowCategories.includes(c)).length > 0 && (
+              <div className="filter-chips">
+                {CATEGORIES.filter((c) => !rowCategories.includes(c)).map((c) => (
+                  <button key={c} type="button" className="chip" onClick={() => setRowCategories([...rowCategories, c])}>
+                    + {categoryLabel(c)}
+                  </button>
+                ))}
+              </div>
+            )}
 
-            <label>Column Category</label>
-            <select value={columnCategory} onChange={(e) => setColumnCategory(e.target.value)}>
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>{categoryLabel(c)}</option>
-              ))}
-            </select>
+            <label>Column Categories</label>
+            {columnCategories.length > 0 && (
+              <div className="category-order-list">
+                {columnCategories.map((c, idx) => (
+                  <div key={c} className="category-order-item">
+                    <span>{idx + 1}. {categoryLabel(c)}</span>
+                    <div className="category-order-actions">
+                      <button type="button" className="btn-icon" disabled={idx === 0}
+                        onClick={() => { const n = [...columnCategories]; [n[idx - 1], n[idx]] = [n[idx], n[idx - 1]]; setColumnCategories(n); }}>&#9650;</button>
+                      <button type="button" className="btn-icon" disabled={idx === columnCategories.length - 1}
+                        onClick={() => { const n = [...columnCategories]; [n[idx], n[idx + 1]] = [n[idx + 1], n[idx]]; setColumnCategories(n); }}>&#9660;</button>
+                      <button type="button" className="btn-icon" onClick={() => setColumnCategories(columnCategories.filter((x) => x !== c))}>&#10005;</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {CATEGORIES.filter((c) => !columnCategories.includes(c)).length > 0 && (
+              <div className="filter-chips">
+                {CATEGORIES.filter((c) => !columnCategories.includes(c)).map((c) => (
+                  <button key={c} type="button" className="chip" onClick={() => setColumnCategories([...columnCategories, c])}>
+                    + {categoryLabel(c)}
+                  </button>
+                ))}
+              </div>
+            )}
           </>
         )}
 
@@ -118,7 +208,7 @@ export default function AddWidgetForm({ onClose }: { onClose: () => void }) {
 
         <fieldset className="filter-fieldset">
           <legend>Filters (optional)</legend>
-          {CATEGORIES.map((cat) => (
+          {FILTER_CATEGORIES.map((cat) => (
             <div key={cat} className="filter-group">
               <strong>{categoryLabel(cat)}</strong>
               <div className="filter-chips">
