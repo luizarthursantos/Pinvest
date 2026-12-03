@@ -12,9 +12,12 @@ export function usePriceRefresh() {
     const tickers = investments
       .filter((i) => i.type === 'stock' && i.ticker)
       .map((i) => i.ticker!);
-    if (tickers.length === 0) return;
+    if (tickers.length === 0) return { updated: 0, total: 0 };
     const prices = await fetchPrices(tickers, priceSource, brapiToken);
     updatePrices(prices);
+    const unique = new Set(tickers.map((t) => t.toUpperCase()));
+    const updated = [...unique].filter((t) => prices[t] !== undefined).length;
+    return { updated, total: unique.size };
   }, [investments, priceSource, brapiToken, updatePrices]);
 
   return refresh;

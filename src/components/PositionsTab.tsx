@@ -105,6 +105,7 @@ export default function PositionsTab() {
   const [editMode, setEditMode] = useState(false);
   const [showColConfig, setShowColConfig] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
   const [compact, setCompact] = useState(true);
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -117,8 +118,16 @@ export default function PositionsTab() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await refresh();
-    setRefreshing(false);
+    setRefreshStatus(null);
+    try {
+      const { updated, total } = await refresh();
+      setRefreshStatus(updated === total ? null : `Updated ${updated} of ${total} prices`);
+    } catch (err) {
+      console.error('price refresh failed:', err);
+      setRefreshStatus('Price refresh failed');
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const totalValue = useMemo(
@@ -299,6 +308,9 @@ export default function PositionsTab() {
             <span className="text-muted" style={{ fontSize: '0.7rem' }}>
               Prices: {new Date(lastUpdate).toLocaleString()}
             </span>
+          )}
+          {refreshStatus && (
+            <div className="text-muted" style={{ fontSize: '0.7rem' }}>{refreshStatus}</div>
           )}
         </div>
         <div className="tab-actions">
