@@ -6,6 +6,30 @@ export interface PriceData {
   changePercent?: number;
 }
 
+// Log of the last price refresh, shown in the app so failures can be diagnosed
+// without browser dev tools.
+let refreshLog: string[] = [];
+function log(msg: string) {
+  refreshLog.push(`${new Date().toLocaleTimeString()} ${msg}`);
+}
+export function getRefreshLog(): string[] {
+  return [...refreshLog];
+}
+
+function describeError(err: unknown): string {
+  if (err instanceof DOMException && err.name === 'AbortError') return 'timed out';
+  if (err instanceof TypeError) return `network/CORS error (${err.message})`;
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function readBodySnippet(resp: Response): Promise<string> {
+  try {
+    return (await resp.text()).replace(/\s+/g, ' ').slice(0, 160);
+  } catch {
+    return '';
+  }
+}
+
 function stripSaSuffix(ticker: string): string {
   return ticker.replace(/\.SA$/i, '');
 }
@@ -51,13 +75,19 @@ async function fetchBrapi(tickers: string[], token: string): Promise<Record<stri
     try {
       const resp = await fetch(buildBrapiUrl([ticker], token));
       if (!resp.ok) {
-        console.warn(`brapi skip ${ticker}: HTTP ${resp.status}`);
+        log(`brapi ${ticker}: HTTP ${resp.status} ${await readBodySnippet(resp)}`);
         return;
       }
       const data = await resp.json();
+      const before = Object.keys(result).length;
       parseBrapiResults(data.results ?? [], tickerMap, result);
+      if (Object.keys(result).length > before) {
+        log(`brapi ${ticker}: OK ${data.results?.[0]?.regularMarketPrice}`);
+      } else {
+        log(`brapi ${ticker}: no price in response`);
+      }
     } catch (e) {
-      console.warn(`brapi skip ${ticker}:`, e);
+      log(`brapi ${ticker}: ${describeError(e)}`);
     }
   });
 
@@ -68,15 +98,15 @@ async function fetchBrapi(tickers: string[], token: string): Promise<Record<stri
 // Yahoo's quote endpoint now requires a session "crumb" and Yahoo sends no CORS
 // headers, so a browser on GitHub Pages can't call it directly. We use the chart
 // endpoint (no crumb needed) through free public CORS proxies, trying each in turn.
-const CORS_PROXIES: ((url: string) => string)[] = [
-  (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
-  (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-  (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
+const CORS_PROXIES: { name: string; wrap: (url: string) => string }[] = [
+  { name: 'codetabs', wrap: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}` },
+  { name: 'allorigins', wrap: (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}` },
+  { name: 'corsproxy.io', wrap: (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}` },
 ];
 const PROXY_TIMEOUT_MS = 8000;
 let preferredProxy = 0;
-// Proxies that failed during the current refresh are skipped for the rest of it,
-// so one dead proxy doesn't add a timeout to every ticker.
+// Proxies that timed out during the current refresh are skipped for the rest of
+// it, so one dead proxy doesn't add a timeout to every ticker.
 let deadProxies = new Set<number>();
 
 // B3 tickers (e.g. PETR4, GOLD11, BOVA11) need the .SA suffix on Yahoo; tickers
@@ -100,25 +130,39 @@ async function fetchYahooChart(symbol: string): Promise<PriceData | undefined> {
   const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`;
   for (let k = 0; k < CORS_PROXIES.length; k++) {
     const idx = (preferredProxy + k) % CORS_PROXIES.length;
-    if (deadProxies.has(idx)) continue;
+    const proxy = CORS_PROXIES[idx];
+    if (deadProxies.has(idx)) {
+      log(`yahoo ${symbol} via ${proxy.name}: skipped (timed out earlier)`);
+      continue;
+    }
     let data;
     try {
-      const resp = await fetchWithTimeout(CORS_PROXIES[idx](target), PROXY_TIMEOUT_MS);
-      if (!resp.ok && resp.status !== 404) throw new Error(`HTTP ${resp.status}`);
-      data = await resp.json();
+      const resp = await fetchWithTimeout(proxy.wrap(target), PROXY_TIMEOUT_MS);
+      const body = await resp.text();
+      try {
+        data = JSON.parse(body);
+      } catch {
+        throw new Error(`HTTP ${resp.status}, not JSON: ${body.replace(/\s+/g, ' ').slice(0, 160)}`);
+      }
+      if (!resp.ok && !data?.chart) {
+        throw new Error(`HTTP ${resp.status}: ${body.replace(/\s+/g, ' ').slice(0, 160)}`);
+      }
     } catch (err) {
-      console.warn(`yahoo via proxy ${idx} failed for ${symbol}:`, err);
-      deadProxies.add(idx);
+      const msg = describeError(err);
+      log(`yahoo ${symbol} via ${proxy.name}: ${msg}`);
+      if (msg === 'timed out') deadProxies.add(idx);
       continue;
     }
     preferredProxy = idx;
     const meta = data?.chart?.result?.[0]?.meta;
     if (!meta || typeof meta.regularMarketPrice !== 'number') {
       // Yahoo answered but has no price: unknown ticker, no point retrying.
-      console.warn(`yahoo: no price for ${symbol}`);
+      const yErr = data?.chart?.error?.description ?? data?.chart?.error?.code ?? 'no price';
+      log(`yahoo ${symbol} via ${proxy.name}: Yahoo says "${yErr}"`);
       return undefined;
     }
     const price: number = meta.regularMarketPrice;
+    log(`yahoo ${symbol} via ${proxy.name}: OK ${price}`);
     const prev = typeof meta.previousClose === 'number' ? meta.previousClose : meta.chartPreviousClose;
     const change = typeof prev === 'number' && prev > 0 ? price - prev : undefined;
     return {
@@ -141,7 +185,7 @@ async function fetchYahoo(tickers: string[]): Promise<Record<string, PriceData>>
       if (pd) result[t.toUpperCase()] = pd;
     }
   };
-  await Promise.all(Array.from({ length: Math.min(5, tickers.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(3, tickers.length) }, worker));
   return result;
 }
 
@@ -193,6 +237,8 @@ export async function fetchPrices(
   source: PriceSource,
   brapiToken: string = ''
 ): Promise<Record<string, PriceData>> {
+  refreshLog = [];
+  log(`Refreshing ${tickers.length} ticker(s) from ${source}`);
   if (tickers.length === 0) return {};
   const unique = [...new Set(tickers.map((t) => t.toUpperCase()))];
 

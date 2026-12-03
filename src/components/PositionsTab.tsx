@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useStore } from '../store/useStore';
 import { usePriceRefresh } from '../hooks/usePriceRefresh';
+import { getRefreshLog } from '../services/priceService';
 import AddInvestmentForm from './AddInvestmentForm';
 import EditInvestmentForm from './EditInvestmentForm';
 import ChartWidget from './ChartWidget';
@@ -106,6 +107,8 @@ export default function PositionsTab() {
   const [showColConfig, setShowColConfig] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshStatus, setRefreshStatus] = useState<string | null>(null);
+  const [refreshLog, setRefreshLog] = useState<string[] | null>(null);
+  const [showLog, setShowLog] = useState(false);
   const [compact, setCompact] = useState(true);
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -119,6 +122,7 @@ export default function PositionsTab() {
   const handleRefresh = async () => {
     setRefreshing(true);
     setRefreshStatus(null);
+    setShowLog(false);
     try {
       const { updated, total } = await refresh();
       setRefreshStatus(updated === total ? null : `Updated ${updated} of ${total} prices`);
@@ -126,6 +130,7 @@ export default function PositionsTab() {
       console.error('price refresh failed:', err);
       setRefreshStatus('Price refresh failed');
     } finally {
+      setRefreshLog(getRefreshLog());
       setRefreshing(false);
     }
   };
@@ -310,7 +315,16 @@ export default function PositionsTab() {
             </span>
           )}
           {refreshStatus && (
-            <div className="text-muted" style={{ fontSize: '0.7rem' }}>{refreshStatus}</div>
+            <div className="text-muted" style={{ fontSize: '0.7rem' }}>
+              {refreshStatus}{' '}
+              <button
+                type="button"
+                onClick={() => setShowLog((v) => !v)}
+                style={{ background: 'none', border: 'none', padding: 0, color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit' }}
+              >
+                {showLog ? 'Hide log' : 'Show log'}
+              </button>
+            </div>
           )}
         </div>
         <div className="tab-actions">
@@ -346,6 +360,23 @@ export default function PositionsTab() {
           )}
         </div>
       </div>
+      {showLog && refreshLog && (
+        <div className="refresh-log" style={{ margin: '0.5rem 0 1rem', padding: '0.5rem', border: '1px solid var(--border, #444)', borderRadius: 8, fontSize: '0.7rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <strong>Price refresh log</strong>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => navigator.clipboard?.writeText(refreshLog.join('\n'))}
+            >
+              Copy
+            </button>
+          </div>
+          <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 300, overflow: 'auto', margin: 0 }}>
+            {refreshLog.join('\n')}
+          </pre>
+        </div>
+      )}
 
       {showColConfig && (
         <div className="col-config-panel">
