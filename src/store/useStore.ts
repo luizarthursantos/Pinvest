@@ -11,6 +11,7 @@ interface AppState {
   theme: Theme;
   priceSource: PriceSource;
   brapiToken: string;
+  yahooProxyUrl: string;
   activeTab: 'positions' | 'analytics' | 'inflow' | 'settings';
   positionColumns: string[];
 
@@ -30,6 +31,7 @@ interface AppState {
   setTheme: (t: Theme) => void;
   setPriceSource: (s: PriceSource) => void;
   setBrapiToken: (t: string) => void;
+  setYahooProxyUrl: (u: string) => void;
   renameGroup: (oldName: string, newName: string) => void;
   removeGroup: (name: string) => void;
   renameSubgroup: (oldName: string, newName: string) => void;
@@ -42,6 +44,7 @@ interface AppState {
     theme?: Theme;
     priceSource?: PriceSource;
     brapiToken?: string;
+    yahooProxyUrl?: string;
     positionColumns?: string[];
     groups?: string[];
     subgroups?: string[];
@@ -62,6 +65,7 @@ export const useStore = create<AppState>()(
       theme: 'dark',
       priceSource: 'brapi',
       brapiToken: '',
+      yahooProxyUrl: '',
       activeTab: 'positions',
       positionColumns: ['name', 'type', 'ticker', 'price', 'qty', 'totalValue', 'pctTotal', 'targetTotal', 'deltaTotal', 'group', 'pctType', 'targetType', 'deltaType', 'subgroup', 'custody'],
 
@@ -152,6 +156,7 @@ export const useStore = create<AppState>()(
       setPriceSource: (s) => set({ priceSource: s }),
 
       setBrapiToken: (t) => set({ brapiToken: t }),
+      setYahooProxyUrl: (u) => set({ yahooProxyUrl: u }),
 
       renameGroup: (oldName, newName) =>
         set((s) => ({
@@ -210,6 +215,7 @@ export const useStore = create<AppState>()(
           if (settings.theme) updates.theme = settings.theme;
           if (settings.priceSource) updates.priceSource = settings.priceSource;
           if (settings.brapiToken != null) updates.brapiToken = settings.brapiToken;
+          if (settings.yahooProxyUrl != null) updates.yahooProxyUrl = settings.yahooProxyUrl;
           if (settings.positionColumns) updates.positionColumns = settings.positionColumns;
           if (settings.groups) updates.groups = [...new Set([...s.groups, ...settings.groups])];
           if (settings.subgroups) updates.subgroups = [...new Set([...s.subgroups, ...settings.subgroups])];

@@ -3,12 +3,13 @@ import { useStore } from '../store/useStore';
 import { useInstallPrompt } from '../hooks/useInstallPrompt';
 import ListEditor from './ListEditor';
 import { exportToXlsx, importFromXlsx } from '../services/xlsxService';
-import { testBrapiConnection } from '../services/priceService';
+import { testBrapiConnection, testYahooConnection } from '../services/priceService';
 import type { Theme, PriceSource } from '../types';
 
 export default function SettingsTab() {
   const {
     theme, setTheme, priceSource, setPriceSource, brapiToken, setBrapiToken,
+    yahooProxyUrl, setYahooProxyUrl,
     groups, addGroup, renameGroup, removeGroup,
     subgroups, addSubgroup, renameSubgroup, removeSubgroup,
     custodies, addCustody, renameCustody, removeCustody,
@@ -27,6 +28,16 @@ export default function SettingsTab() {
     const result = await testBrapiConnection(brapiToken, stockTickers);
     setTestResult(result);
     setTesting(false);
+  };
+
+  const handleTestYahoo = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult(await testYahooConnection(yahooProxyUrl, stockTickers));
+    } finally {
+      setTesting(false);
+    }
   };
 
   const stockTickers = investments
@@ -78,8 +89,40 @@ export default function SettingsTab() {
         <p className="text-muted">
           {priceSource === 'brapi'
             ? 'BRAPI provides real-time stock quotes. Use tickers like PETR4, VALE3, ITUB4 (without .SA).'
-            : 'Yahoo Finance (free, via public CORS proxies; may be ~15 min delayed). Use tickers like AAPL, PETR4.SA or GOLD11 (.SA is added automatically for B3 tickers).'}
+            : 'Yahoo Finance (free; may be ~15 min delayed). Use tickers like AAPL, PETR4.SA or GOLD11 (.SA is added automatically for B3 tickers).'}
         </p>
+
+        {priceSource === 'yahoo' && (
+          <div className="setting-token">
+            <label className="setting-row">
+              <span>Yahoo proxy URL</span>
+              <input
+                type="url"
+                value={yahooProxyUrl}
+                onChange={(e) => setYahooProxyUrl(e.target.value.trim())}
+                placeholder="https://your-worker.workers.dev"
+              />
+            </label>
+            <button
+              className="btn-secondary"
+              style={{ marginTop: 8 }}
+              onClick={handleTestYahoo}
+              disabled={testing}
+            >
+              {testing ? 'Testing...' : 'Test Yahoo Connection'}
+            </button>
+            {testResult && (
+              <pre className="test-result">{testResult}</pre>
+            )}
+            <p className="text-muted" style={{ marginTop: 8 }}>
+              Browsers can't call Yahoo directly. Deploy the free Cloudflare Worker from{' '}
+              <a href="https://github.com/luizarthursantos/Pinvest/tree/claude/pinvest-investment-tracker-CNS33/cloudflare-worker" target="_blank" rel="noreferrer">
+                cloudflare-worker/
+              </a>{' '}
+              and paste its address here. Without it, slow public proxies are used.
+            </p>
+          </div>
+        )}
 
         {priceSource === 'brapi' && (
           <div className="setting-token">
@@ -119,7 +162,7 @@ export default function SettingsTab() {
         <h3>Import / Export</h3>
         <div className="setting-buttons">
           <button className="btn-secondary" onClick={() => exportToXlsx(investments, widgets, {
-            theme, priceSource, brapiToken, positionColumns, groups, subgroups, custodies,
+            theme, priceSource, brapiToken, yahooProxyUrl, positionColumns, groups, subgroups, custodies,
           })}>
             Export XLSX
           </button>

@@ -95,19 +95,20 @@ async function fetchBrapi(tickers: string[], token: string): Promise<Record<stri
   return result;
 }
 
-// Yahoo's quote endpoint now requires a session "crumb" and Yahoo sends no CORS
-// headers, so a browser on GitHub Pages can't call it directly. We use the chart
-// endpoint (no crumb needed) through free public CORS proxies, trying each in turn.
-const CORS_PROXIES: { name: string; wrap: (url: string) => string }[] = [
-  { name: 'codetabs', wrap: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}` },
+// Yahoo sends no CORS headers, so the published app can't call it directly.
+// Preferred: the user's own Cloudflare Worker (see cloudflare-worker/), which
+// returns all prices in one request. Fallback: free public CORS proxies, which
+// are slow and often down.
+const PUBLIC_PROXIES: { name: string; wrap: (url: string) => string }[] = [
   { name: 'allorigins', wrap: (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}` },
-  { name: 'corsproxy.io', wrap: (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}` },
+  { name: 'codetabs', wrap: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}` },
 ];
-const PROXY_TIMEOUT_MS = 8000;
+const PROXY_TIMEOUT_MS = 10000;
+const WORKER_TIMEOUT_MS = 20000;
 let preferredProxy = 0;
-// Proxies that timed out during the current refresh are skipped for the rest of
-// it, so one dead proxy doesn't add a timeout to every ticker.
-let deadProxies = new Set<number>();
+// Public proxies that timed out twice during the current refresh are skipped
+// for the rest of it, so a dead proxy doesn't add a timeout to every ticker.
+let proxyTimeouts = new Map<number, number>();
 
 // B3 tickers (e.g. PETR4, GOLD11, BOVA11) need the .SA suffix on Yahoo; tickers
 // that already have a suffix (GOLD11.SA) or are not B3 codes (AAPL, ^BVSP) are kept.
@@ -126,13 +127,54 @@ async function fetchWithTimeout(url: string, ms: number): Promise<Response> {
   }
 }
 
-async function fetchYahooChart(symbol: string): Promise<PriceData | undefined> {
+function toPriceData(price: number, prev: unknown): PriceData {
+  const change = typeof prev === 'number' && prev > 0 ? price - prev : undefined;
+  return {
+    price,
+    change,
+    changePercent: change !== undefined ? (change / (prev as number)) * 100 : undefined,
+  };
+}
+
+async function fetchViaWorker(
+  workerUrl: string,
+  symbols: string[]
+): Promise<Record<string, PriceData>> {
+  const result: Record<string, PriceData> = {};
+  const url = `${workerUrl.replace(/\/+$/, '')}/?symbols=${symbols.map(encodeURIComponent).join(',')}`;
+  let data;
+  try {
+    const resp = await fetchWithTimeout(url, WORKER_TIMEOUT_MS);
+    const body = await resp.text();
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error(`HTTP ${resp.status}, not JSON: ${body.replace(/\s+/g, ' ').slice(0, 160)}`);
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${body.replace(/\s+/g, ' ').slice(0, 160)}`);
+  } catch (err) {
+    log(`yahoo via your proxy: ${describeError(err)}`);
+    return result;
+  }
+  for (const sym of symbols) {
+    const item = data?.[sym];
+    if (item && typeof item.price === 'number') {
+      result[sym] = toPriceData(item.price, item.previousClose);
+      log(`yahoo ${sym} via your proxy: OK ${item.price}`);
+    } else {
+      log(`yahoo ${sym} via your proxy: ${item?.error ?? 'missing from response'}`);
+    }
+  }
+  return result;
+}
+
+async function fetchViaPublicProxy(symbol: string): Promise<PriceData | undefined> {
   const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`;
-  for (let k = 0; k < CORS_PROXIES.length; k++) {
-    const idx = (preferredProxy + k) % CORS_PROXIES.length;
-    const proxy = CORS_PROXIES[idx];
-    if (deadProxies.has(idx)) {
-      log(`yahoo ${symbol} via ${proxy.name}: skipped (timed out earlier)`);
+  for (let k = 0; k < PUBLIC_PROXIES.length; k++) {
+    const idx = (preferredProxy + k) % PUBLIC_PROXIES.length;
+    const proxy = PUBLIC_PROXIES[idx];
+    if ((proxyTimeouts.get(idx) ?? 0) >= 2) {
+      log(`yahoo ${symbol} via ${proxy.name}: skipped (timing out)`);
       continue;
     }
     let data;
@@ -150,7 +192,7 @@ async function fetchYahooChart(symbol: string): Promise<PriceData | undefined> {
     } catch (err) {
       const msg = describeError(err);
       log(`yahoo ${symbol} via ${proxy.name}: ${msg}`);
-      if (msg === 'timed out') deadProxies.add(idx);
+      if (msg === 'timed out') proxyTimeouts.set(idx, (proxyTimeouts.get(idx) ?? 0) + 1);
       continue;
     }
     preferredProxy = idx;
@@ -161,32 +203,55 @@ async function fetchYahooChart(symbol: string): Promise<PriceData | undefined> {
       log(`yahoo ${symbol} via ${proxy.name}: Yahoo says "${yErr}"`);
       return undefined;
     }
-    const price: number = meta.regularMarketPrice;
-    log(`yahoo ${symbol} via ${proxy.name}: OK ${price}`);
-    const prev = typeof meta.previousClose === 'number' ? meta.previousClose : meta.chartPreviousClose;
-    const change = typeof prev === 'number' && prev > 0 ? price - prev : undefined;
-    return {
-      price,
-      change,
-      changePercent: change !== undefined ? (change / prev) * 100 : undefined,
-    };
+    log(`yahoo ${symbol} via ${proxy.name}: OK ${meta.regularMarketPrice}`);
+    return toPriceData(
+      meta.regularMarketPrice,
+      typeof meta.previousClose === 'number' ? meta.previousClose : meta.chartPreviousClose
+    );
   }
   return undefined;
 }
 
-async function fetchYahoo(tickers: string[]): Promise<Record<string, PriceData>> {
+async function fetchYahoo(
+  tickers: string[],
+  workerUrl: string
+): Promise<Record<string, PriceData>> {
   const result: Record<string, PriceData> = {};
-  deadProxies = new Set();
-  const queue = [...tickers];
-  // Limited concurrency to stay under the free proxies' rate limits.
+  const bySymbol = new Map<string, string[]>();
+  for (const t of tickers) {
+    const sym = toYahooSymbol(t);
+    bySymbol.set(sym, [...(bySymbol.get(sym) ?? []), t.toUpperCase()]);
+  }
+  const symbols = [...bySymbol.keys()];
+  const put = (sym: string, pd: PriceData) => {
+    for (const t of bySymbol.get(sym) ?? []) result[t] = pd;
+  };
+
+  if (workerUrl) {
+    const prices = await fetchViaWorker(workerUrl, symbols);
+    for (const [sym, pd] of Object.entries(prices)) put(sym, pd);
+    return result;
+  }
+
+  log('No Yahoo proxy URL set in Settings: using slow public proxies');
+  proxyTimeouts = new Map();
+  const queue = [...symbols];
   const worker = async () => {
-    for (let t = queue.shift(); t !== undefined; t = queue.shift()) {
-      const pd = await fetchYahooChart(toYahooSymbol(t));
-      if (pd) result[t.toUpperCase()] = pd;
+    for (let sym = queue.shift(); sym !== undefined; sym = queue.shift()) {
+      const pd = await fetchViaPublicProxy(sym);
+      if (pd) put(sym, pd);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(3, tickers.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(3, symbols.length) }, worker));
   return result;
+}
+
+export async function testYahooConnection(workerUrl: string, tickers: string[]): Promise<string> {
+  const test = tickers.length > 0 ? tickers : ['PETR4.SA'];
+  refreshLog = [];
+  const prices = await fetchYahoo(test, workerUrl);
+  const ok = test.filter((t) => prices[t.toUpperCase()] !== undefined).length;
+  return [`OK: ${ok}/${test.length}`, ...refreshLog].join('\n');
 }
 
 export async function testBrapiConnection(token: string, tickers?: string[]): Promise<string> {
@@ -235,7 +300,8 @@ export async function testBrapiConnection(token: string, tickers?: string[]): Pr
 export async function fetchPrices(
   tickers: string[],
   source: PriceSource,
-  brapiToken: string = ''
+  brapiToken: string = '',
+  yahooProxyUrl: string = ''
 ): Promise<Record<string, PriceData>> {
   refreshLog = [];
   log(`Refreshing ${tickers.length} ticker(s) from ${source}`);
@@ -246,7 +312,7 @@ export async function fetchPrices(
     case 'brapi':
       return fetchBrapi(unique, brapiToken);
     case 'yahoo':
-      return fetchYahoo(unique);
+      return fetchYahoo(unique, yahooProxyUrl);
     default:
       return fetchBrapi(unique, brapiToken);
   }

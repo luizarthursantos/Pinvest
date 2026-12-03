@@ -11,6 +11,7 @@ export interface ExportSettings {
   theme: Theme;
   priceSource: PriceSource;
   brapiToken: string;
+  yahooProxyUrl: string;
   positionColumns: string[];
   groups: string[];
   subgroups: string[];
@@ -60,6 +61,7 @@ export function exportToXlsx(investments: Investment[], widgets: AnalyticsWidget
     { key: 'theme', value: settings.theme },
     { key: 'priceSource', value: settings.priceSource },
     { key: 'brapiToken', value: settings.brapiToken },
+    { key: 'yahooProxyUrl', value: settings.yahooProxyUrl },
     { key: 'positionColumns', value: settings.positionColumns.join(',') },
     { key: 'groups', value: settings.groups.join(',') },
     { key: 'subgroups', value: settings.subgroups.join(',') },
@@ -163,6 +165,7 @@ export function importFromXlsx(file: File): Promise<ImportResult> {
           if (map.theme === 'light' || map.theme === 'dark') settings.theme = map.theme;
           if (map.priceSource === 'brapi' || map.priceSource === 'yahoo') settings.priceSource = map.priceSource;
           if (map.brapiToken) settings.brapiToken = map.brapiToken;
+          if (map.yahooProxyUrl) settings.yahooProxyUrl = map.yahooProxyUrl;
           if (map.positionColumns) settings.positionColumns = map.positionColumns.split(',').filter(Boolean);
           if (map.groups) settings.groups = map.groups.split(',').filter(Boolean);
           if (map.subgroups) settings.subgroups = map.subgroups.split(',').filter(Boolean);
