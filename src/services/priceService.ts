@@ -65,27 +65,62 @@ async function fetchBrapi(tickers: string[], token: string): Promise<Record<stri
   return result;
 }
 
+// Yahoo's quote endpoint now requires a session "crumb" and Yahoo sends no CORS
+// headers, so a browser on GitHub Pages can't call it directly. We use the chart
+// endpoint (no crumb needed) through free public CORS proxies, trying each in turn.
+const CORS_PROXIES: ((url: string) => string)[] = [
+  (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+  (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+];
+let preferredProxy = 0;
+
+// B3 tickers (e.g. PETR4, GOLD11, BOVA11) need the .SA suffix on Yahoo.
+function toYahooSymbol(ticker: string): string {
+  const t = ticker.trim().toUpperCase();
+  return /^[A-Z]{4}\d{1,2}F?$/.test(t) ? `${t}.SA` : t;
+}
+
+async function fetchYahooChart(symbol: string): Promise<PriceData | undefined> {
+  const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=1d`;
+  for (let k = 0; k < CORS_PROXIES.length; k++) {
+    const idx = (preferredProxy + k) % CORS_PROXIES.length;
+    try {
+      const resp = await fetch(CORS_PROXIES[idx](target));
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const meta = data?.chart?.result?.[0]?.meta;
+      if (!meta || typeof meta.regularMarketPrice !== 'number') {
+        // Valid answer from Yahoo but no price: unknown ticker, no point retrying.
+        console.warn(`yahoo: no price for ${symbol}`);
+        return undefined;
+      }
+      preferredProxy = idx;
+      const price: number = meta.regularMarketPrice;
+      const prev = typeof meta.previousClose === 'number' ? meta.previousClose : meta.chartPreviousClose;
+      const change = typeof prev === 'number' && prev > 0 ? price - prev : undefined;
+      return {
+        price,
+        change,
+        changePercent: change !== undefined ? (change / prev) * 100 : undefined,
+      };
+    } catch (err) {
+      console.warn(`yahoo via proxy ${idx} failed for ${symbol}:`, err);
+    }
+  }
+  return undefined;
+}
+
 async function fetchYahoo(tickers: string[]): Promise<Record<string, PriceData>> {
   const result: Record<string, PriceData> = {};
-  const joined = tickers.join(',');
-  try {
-    const resp = await fetch(
-      `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${joined}`
-    );
-    if (!resp.ok) throw new Error(`yahoo ${resp.status}`);
-    const data = await resp.json();
-    for (const item of data.quoteResponse?.result ?? []) {
-      if (item.symbol && typeof item.regularMarketPrice === 'number') {
-        result[item.symbol.toUpperCase()] = {
-          price: item.regularMarketPrice,
-          change: typeof item.regularMarketChange === 'number' ? item.regularMarketChange : undefined,
-          changePercent: typeof item.regularMarketChangePercent === 'number' ? item.regularMarketChangePercent : undefined,
-        };
-      }
+  const queue = [...tickers];
+  // Small concurrency to stay under the free proxies' rate limits.
+  const worker = async () => {
+    for (let t = queue.shift(); t !== undefined; t = queue.shift()) {
+      const pd = await fetchYahooChart(toYahooSymbol(t));
+      if (pd) result[t.toUpperCase()] = pd;
     }
-  } catch (err) {
-    console.error('yahoo fetch error:', err);
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, tickers.length) }, worker));
   return result;
 }
 

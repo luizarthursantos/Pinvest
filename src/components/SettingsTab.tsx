@@ -78,7 +78,7 @@ export default function SettingsTab() {
         <p className="text-muted">
           {priceSource === 'brapi'
             ? 'BRAPI provides real-time stock quotes. Use tickers like PETR4, VALE3, ITUB4 (without .SA).'
-            : 'Yahoo Finance provides global stock data. Use tickers like AAPL, GOOGL, PETR4.SA.'}
+            : 'Yahoo Finance (free, via public CORS proxies; may be ~15 min delayed). Use tickers like AAPL, PETR4.SA or GOLD11 (.SA is added automatically for B3 tickers).'}
         </p>
 
         {priceSource === 'brapi' && (
